@@ -3,6 +3,7 @@
 import numpy as np
 from scipy.stats import t as student_t
 from scipy.integrate import quad
+from scipy.special import gammaln
 from .util import validate_returns, validate_alpha
 
 
@@ -22,6 +23,87 @@ def fit(returns):
     returns = validate_returns(returns)
     df, loc, scale = student_t.fit(returns)
     return {'df': df, 'loc': loc, 'scale': scale}
+
+
+def loglik(returns, par):
+    """Calculate log-likelihood of returns given Student-t parameters.
+    
+    Parameters
+    ----------
+    returns : np.ndarray
+        Return observations
+    par : dict
+        Parameters from fit(): {"df": float, "loc": float, "scale": float}
+        
+    Returns
+    -------
+    float
+        Log-likelihood value (higher is better)
+        
+    Notes
+    -----
+    Uses the analytical formula for numerical stability:
+    
+    LL = n*log(Γ((ν+1)/2) / (Γ(ν/2)*√(νπ)*σ)) - ((ν+1)/2)*Σlog(1 + ((x-μ)/σ)²/ν)
+    """
+    returns = np.asarray(returns, dtype=float)
+    df = par['df']
+    loc = par['loc']
+    scale = par['scale']
+    
+    n = len(returns)
+    z = (returns - loc) / scale
+    
+    # Log-likelihood using gammaln for stability
+    log_gamma_ratio = gammaln((df + 1) / 2) - gammaln(df / 2)
+    log_const = log_gamma_ratio - 0.5 * np.log(df * np.pi) - np.log(scale)
+    
+    # Sum of log(1 + z²/ν)
+    log_sum = np.sum(np.log1p(z**2 / df))
+    
+    ll = n * log_const - ((df + 1) / 2) * log_sum
+    return float(ll)
+
+
+def aic(returns, par):
+    """Calculate Akaike Information Criterion.
+    
+    Parameters
+    ----------
+    returns : np.ndarray
+        Return observations
+    par : dict
+        Fitted parameters
+        
+    Returns
+    -------
+    float
+        AIC = 2k - 2*loglik (lower is better)
+    """
+    k = len(par)  # Number of parameters
+    ll = loglik(returns, par)
+    return float(2 * k - 2 * ll)
+
+
+def bic(returns, par):
+    """Calculate Bayesian Information Criterion.
+    
+    Parameters
+    ----------
+    returns : np.ndarray
+        Return observations
+    par : dict
+        Fitted parameters
+        
+    Returns
+    -------
+    float
+        BIC = k*log(n) - 2*loglik (lower is better)
+    """
+    n = len(returns)
+    k = len(par)
+    ll = loglik(returns, par)
+    return float(k * np.log(n) - 2 * ll)
 
 
 def pdf(x, par):

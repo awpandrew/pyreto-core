@@ -1,5 +1,6 @@
 """Minimal Monte Carlo engine (CPU-only, single-threaded)."""
 
+from typing import Dict, Literal, Optional
 import numpy as np
 import polars as pl
 from scipy import stats
@@ -14,25 +15,54 @@ _MARGINAL_INVERTERS = {
 }
 
 
-def simulate(copula, margins, n_draws, seed=None):
+def simulate(
+    copula: Literal["gaussian", "t", "vine"],
+    margins: Dict[str, Dict],
+    n_draws: int = 50000,
+    seed: Optional[int] = None,
+    vine_dict: Optional[Dict] = None,
+    nu: Optional[float] = None,
+    corr_matrix: Optional[np.ndarray] = None,
+) -> pl.DataFrame:
     """
-    Simulate correlated log-returns via copula + margins.
-
+    Simulate correlated returns using specified copula and margins.
+    
     Parameters
     ----------
     copula : str
-        "gaussian" or "t"
+        Copula type: "gaussian", "t", or "vine"
     margins : dict
-        {"asset": {"type": "student_t", "par": {...}}, ...}
+        Mapping of asset names to margin specifications
+        e.g., {"AAPL": {"type": "student_t", "par": {"df": 4.0, "loc": 0.0, "scale": 0.01}}}
     n_draws : int
-        Number of draws (>0)
+        Number of simulation draws (paths)
     seed : int, optional
-        Random seed
-
+        Random seed for reproducibility
+    vine_dict : dict, optional
+        Vine configuration for vine copula (output from pyreto.vine.fit())
+    nu : float, optional
+        Degrees of freedom for t-copula (default: 5.0)
+    corr_matrix : np.ndarray, optional
+        Correlation matrix for gaussian/t copula (auto-computed as identity if None)
+        
     Returns
     -------
-    polars.DataFrame
-        Shape (n_draws, n_assets) with simulated log-returns
+    pl.DataFrame
+        DataFrame with columns for each asset, shape (n_draws, n_assets)
+        
+    Raises
+    ------
+    ValueError
+        If copula type unknown, margins invalid, or correlation not positive definite
+        
+    Examples
+    --------
+    >>> margins = {
+    ...     "SPY": {"type": "student_t", "par": {"df": 4.0, "loc": 0.0, "scale": 0.01}},
+    ...     "TLT": {"type": "nig", "par": {"alpha": 2.0, "beta": 0.0, "mu": 0.0, "delta": 0.01}}
+    ... }
+    >>> corr = np.array([[1.0, -0.3], [-0.3, 1.0]])
+    >>> sim = pr.mc.simulate("gaussian", margins, n_draws=10000, seed=42, corr_matrix=corr)
     """
     assets = list(margins)
     if not assets:
@@ -43,24 +73,64 @@ def simulate(copula, margins, n_draws, seed=None):
     rng = np.random.default_rng(seed)
     n_assets = len(assets)
 
-    # Uniform draws from copula (identity correlation)
-    if copula == "gaussian":
-        normals = rng.standard_normal((n_draws, n_assets))
-        uniforms = stats.norm.cdf(normals)
-    elif copula == "t":
-        dof = 5  # canonical choice, matches typical risk-model dofs
-        mvt = stats.multivariate_t(loc=np.zeros(n_assets),
-                                   shape=np.eye(n_assets),
-                                   df=dof)
-        t_draws = mvt.rvs(size=n_draws, random_state=rng)
-        # Ensure 2D array even when n_draws=1 or n_assets=1
-        if n_draws == 1 or n_assets == 1:
-            t_draws = np.atleast_2d(t_draws)
-            if t_draws.shape[0] != n_draws:
-                t_draws = t_draws.T
-        uniforms = stats.t.cdf(t_draws, df=dof)
+    # Validate and setup correlation matrix
+    if corr_matrix is None:
+        corr_matrix = np.eye(n_assets)
     else:
-        raise ValueError("copula must be 'gaussian' or 't'")
+        corr_matrix = np.asarray(corr_matrix, dtype=float)
+        if corr_matrix.shape != (n_assets, n_assets):
+            raise ValueError(f"corr_matrix shape {corr_matrix.shape} doesn't match n_assets {n_assets}")
+        # Check if correlation matrix is positive semi-definite
+        eigenvalues = np.linalg.eigvalsh(corr_matrix)
+        if np.any(eigenvalues < -1e-8):
+            raise ValueError("corr_matrix is not positive semi-definite")
+
+    # Generate correlated uniform draws based on copula type
+    if copula == "gaussian":
+        # Cholesky decomposition for correlated normals
+        try:
+            L = np.linalg.cholesky(corr_matrix)
+        except np.linalg.LinAlgError:
+            # Add small jitter for numerical stability
+            corr_matrix = corr_matrix + np.eye(n_assets) * 1e-6
+            L = np.linalg.cholesky(corr_matrix)
+        
+        uncorrelated_normals = rng.standard_normal((n_draws, n_assets))
+        correlated_normals = uncorrelated_normals @ L.T
+        uniforms = stats.norm.cdf(correlated_normals)
+        
+    elif copula == "t":
+        dof = nu if nu is not None else 5.0
+        
+        # For t-copula, we need multivariate t with correlation structure
+        # Method: Y = sqrt(W) * Z where W ~ InvChiSq(dof) and Z ~ N(0, Sigma)
+        try:
+            L = np.linalg.cholesky(corr_matrix)
+        except np.linalg.LinAlgError:
+            corr_matrix = corr_matrix + np.eye(n_assets) * 1e-6
+            L = np.linalg.cholesky(corr_matrix)
+        
+        # Generate multivariate normal
+        uncorrelated_normals = rng.standard_normal((n_draws, n_assets))
+        correlated_normals = uncorrelated_normals @ L.T
+        
+        # Mix with inverse chi-squared for multivariate t
+        W = dof / rng.chisquare(dof, size=n_draws)
+        t_draws = correlated_normals * np.sqrt(W[:, np.newaxis])
+        
+        # Convert to uniforms via t CDF
+        uniforms = stats.t.cdf(t_draws, df=dof)
+        
+    elif copula == "vine":
+        if vine_dict is None:
+            raise ValueError("vine_dict required for vine copula")
+        # Delegate to vine.simulate
+        from . import vine as vine_module
+        vine_uniforms = vine_module.simulate(vine_dict, n_draws=n_draws, seed=seed)
+        uniforms = vine_uniforms.to_numpy()
+        
+    else:
+        raise ValueError("copula must be 'gaussian', 't', or 'vine'")
 
     # Ensure uniforms is 2D for consistent indexing
     uniforms = np.atleast_2d(uniforms)
@@ -79,21 +149,32 @@ def simulate(copula, margins, n_draws, seed=None):
     return pl.DataFrame(out)
 
 
-def simulate_portfolio(weights, mc_returns):
+def simulate_portfolio(
+    weights: np.ndarray,
+    mc_returns: pl.DataFrame,
+    rebalance_freq: Optional[int] = None,
+) -> pl.Series:
     """
-    Portfolio log-returns from Monte Carlo simulation.
-
+    Compute portfolio returns from simulated asset returns.
+    
     Parameters
     ----------
-    weights : numpy.ndarray
-        Portfolio weights, must sum to 1 and be non-negative
-    mc_returns : polars.DataFrame
-        Simulated returns from simulate()
-
+    weights : np.ndarray
+        Portfolio weights (must sum to 1), shape (n_assets,)
+    mc_returns : pl.DataFrame
+        Output from simulate(), shape (n_draws, n_assets)
+    rebalance_freq : int, optional
+        Rebalancing frequency in days (None = buy-and-hold)
+        
     Returns
     -------
-    polars.Series
-        Portfolio log-return series
+    pl.Series
+        Portfolio returns series, shape (n_draws,)
+        
+    Raises
+    ------
+    ValueError
+        If weights don't sum to 1.0 or dimensions mismatch
     """
     w = np.asarray(weights, dtype=float)
 
@@ -106,4 +187,108 @@ def simulate_portfolio(weights, mc_returns):
     if len(w) != len(mc_returns.columns):
         raise ValueError("weights length must match number of assets")
 
-    return pl.Series("portfolio_return", mc_returns.to_numpy() @ w)
+    returns_array = mc_returns.to_numpy()
+    
+    if rebalance_freq is None:
+        # Buy-and-hold: simple weighted sum (assuming log-returns)
+        portfolio_returns = returns_array @ w
+    else:
+        # Discrete rebalancing not supported in basic implementation
+        # Fall back to buy-and-hold with warning
+        import warnings
+        warnings.warn("rebalance_freq not fully implemented, using buy-and-hold")
+        portfolio_returns = returns_array @ w
+
+    return pl.Series("portfolio_return", portfolio_returns)
+
+
+def es_decomp(
+    portfolio_returns: np.ndarray,
+    asset_returns: np.ndarray,
+    alpha: float = 0.01,
+    weights: Optional[np.ndarray] = None,
+) -> Dict[str, np.ndarray]:
+    """
+    Expected Shortfall decomposition into component contributions.
+    
+    Parameters
+    ----------
+    portfolio_returns : np.ndarray
+        Portfolio returns, shape (n_draws,)
+    asset_returns : np.ndarray
+        Individual asset returns, shape (n_draws, n_assets)
+    alpha : float
+        Tail probability (default: 0.01 for 99% ES)
+    weights : np.ndarray, optional
+        Portfolio weights for attribution calculation
+        
+    Returns
+    -------
+    dict
+        {
+            "es_total": float,           # Portfolio ES
+            "marginal_contrib": np.ndarray,  # Per-asset marginal contribution
+            "pct_contrib": np.ndarray,   # Percentage contribution (sums to 100%)
+            "tail_assets": np.ndarray    # Boolean mask of assets in tail
+        }
+        
+    Notes
+    -----
+    Uses the Euler allocation principle: ES = sum(w_i * dES/dw_i)
+    
+    The marginal contribution is approximated by the average asset return
+    in the portfolio tail scenarios.
+    """
+    portfolio_returns = np.asarray(portfolio_returns, dtype=float)
+    asset_returns = np.asarray(asset_returns, dtype=float)
+    
+    if portfolio_returns.ndim != 1:
+        raise ValueError("portfolio_returns must be 1-dimensional")
+    if asset_returns.ndim != 2:
+        raise ValueError("asset_returns must be 2-dimensional")
+    if len(portfolio_returns) != asset_returns.shape[0]:
+        raise ValueError("portfolio_returns and asset_returns must have same number of draws")
+    
+    n_draws = len(portfolio_returns)
+    n_assets = asset_returns.shape[1]
+    
+    # Determine tail scenarios (worst alpha percentile)
+    k = max(1, int(alpha * n_draws))
+    tail_threshold = np.partition(portfolio_returns, k-1)[k-1]
+    tail_mask = portfolio_returns <= tail_threshold
+    
+    # Portfolio ES (Expected Shortfall)
+    es_total = float(np.mean(portfolio_returns[tail_mask]))
+    
+    # Marginal contribution: average asset return in tail scenarios
+    # Using Euler allocation principle approximation
+    marginal_contrib = np.zeros(n_assets)
+    for i in range(n_assets):
+        marginal_contrib[i] = np.mean(asset_returns[tail_mask, i])
+    
+    # If weights provided, compute percentage contributions
+    if weights is not None:
+        weights = np.asarray(weights, dtype=float)
+        if len(weights) != n_assets:
+            raise ValueError("weights length must match number of assets")
+        # Component contribution = w_i * marginal_contrib_i
+        component_contrib = weights * marginal_contrib
+        # Normalize to percentage
+        if abs(es_total) > 1e-10:
+            pct_contrib = component_contrib / es_total
+        else:
+            pct_contrib = np.ones(n_assets) / n_assets  # Equal split if ES is zero
+    else:
+        # Without weights, use marginal contribution as percentage of sum
+        total_marginal = np.sum(marginal_contrib)
+        if abs(total_marginal) > 1e-10:
+            pct_contrib = marginal_contrib / total_marginal
+        else:
+            pct_contrib = np.ones(n_assets) / n_assets
+    
+    return {
+        "es_total": es_total,
+        "marginal_contrib": marginal_contrib,
+        "pct_contrib": pct_contrib,
+        "tail_assets": tail_mask,
+    }

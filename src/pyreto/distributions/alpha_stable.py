@@ -113,9 +113,9 @@ def cdf(x, par):
     x = np.atleast_1d(x)
     results = np.zeros_like(x, dtype=float)
     for i, xi in enumerate(x):
-        # Ensure xi is a Python float for quad compatibility
-        xi_float = float(xi)
-        results[i], _ = quad(lambda xx: pdf(xx, par), -np.inf, xi_float)
+        # Ensure xi is a scalar Python float for quad compatibility
+        xi_float = float(xi.item() if hasattr(xi, 'item') else xi)
+        results[i], _ = quad(lambda xx: pdf(xx, par)[0], -np.inf, xi_float)
     return results
 
 
@@ -187,3 +187,77 @@ def es(alpha, par):
 
     es_val, _ = quad(integrand, -np.inf, var_val)
     return es_val / alpha
+
+
+def loglik(returns, par):
+    """Calculate log-likelihood for Alpha-Stable distribution.
+    
+    Parameters
+    ----------
+    returns : np.ndarray
+        Return observations
+    par : dict
+        Parameters from fit(): {"alpha": float, "beta": float, "c": float, "mu": float}
+        
+    Returns
+    -------
+    float
+        Log-likelihood value (higher is better)
+        
+    Notes
+    -----
+    Uses numerical integration of the PDF for each observation.
+    For better performance with large samples, consider using McCulloch's
+    quantile-based estimation as a preliminary step.
+    """
+    returns = np.asarray(returns, dtype=float)
+    
+    # Compute log-likelihood by evaluating PDF at each point
+    pdf_vals = pdf(returns, par)
+    
+    # Avoid log(0) by adding small epsilon
+    pdf_vals = np.maximum(pdf_vals, 1e-300)
+    
+    ll = np.sum(np.log(pdf_vals))
+    return float(ll)
+
+
+def aic(returns, par):
+    """Calculate Akaike Information Criterion.
+    
+    Parameters
+    ----------
+    returns : np.ndarray
+        Return observations
+    par : dict
+        Fitted parameters
+        
+    Returns
+    -------
+    float
+        AIC = 2k - 2*loglik (lower is better)
+    """
+    k = len(par)
+    ll = loglik(returns, par)
+    return float(2 * k - 2 * ll)
+
+
+def bic(returns, par):
+    """Calculate Bayesian Information Criterion.
+    
+    Parameters
+    ----------
+    returns : np.ndarray
+        Return observations
+    par : dict
+        Fitted parameters
+        
+    Returns
+    -------
+    float
+        BIC = k*log(n) - 2*loglik (lower is better)
+    """
+    n = len(returns)
+    k = len(par)
+    ll = loglik(returns, par)
+    return float(k * np.log(n) - 2 * ll)

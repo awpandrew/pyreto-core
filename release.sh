@@ -1,11 +1,12 @@
 #!/bin/bash
-# Pyreto Release Script for v0.5.0
+# Pyreto Release Script
 # This script builds and publishes pyreto to PyPI
 
 set -e
 
+VERSION=$(grep -E '^version\s*=' pyproject.toml | head -1 | sed 's/.*=\s*"\([^"]*\)".*/\1/')
 echo "=========================================="
-echo "Pyreto Release Script v0.5.0"
+echo "Pyreto Release Script (detected version: $VERSION)"
 echo "=========================================="
 
 # Colors for output
@@ -90,7 +91,14 @@ ls -lh dist/
 
 # Step 6: Verify the package
 echo -e "${YELLOW}Verifying package...${NC}"
-$VENV_PIP install dist/pyreto-0.5.0-py3-none-any.whl
+# Detect built wheel version dynamically
+WHEEL_FILE=$(ls dist/pyreto-*.whl | head -1)
+if [ -z "$WHEEL_FILE" ]; then
+    echo -e "${RED}Error: No wheel file found in dist/${NC}"
+    exit 1
+fi
+echo -e "${GREEN}✓ Found wheel: $WHEEL_FILE${NC}"
+$VENV_PIP install "$WHEEL_FILE"
 $VENV_PYTHON -c "import pyreto as pr; print(f'Package version: {pr.__version__}')"
 $VENV_PYTHON -c "from pyreto import mc; print('MC module imported successfully')"
 
@@ -110,7 +118,8 @@ if [ "$upload_test" = "y" ]; then
     read -r test_install
     if [ "$test_install" = "y" ]; then
         echo -e "${YELLOW}Testing installation...${NC}"
-        $VENV_PIP install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ pyreto==0.5.0
+        VERSION=$($VENV_PYTHON -c "import pyreto as pr; print(pr.__version__)")
+        $VENV_PIP install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ pyreto==$VERSION
         $VENV_PYTHON -c "import pyreto as pr; print(f'Installed version: {pr.__version__}')"
         $VENV_PYTHON -c "from pyreto import mc; print('MC module available')"
     fi

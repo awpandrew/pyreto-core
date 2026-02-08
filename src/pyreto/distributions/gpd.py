@@ -150,3 +150,106 @@ def es(alpha, par):
         es_val, _ = quad(integrand, -np.inf, var_val)
 
     return es_val / alpha
+
+
+def loglik(returns, par, threshold=None):
+    """Calculate log-likelihood for Generalized Pareto Distribution.
+    
+    For peaks-over-threshold, only exceedances are used.
+    
+    Parameters
+    ----------
+    returns : np.ndarray
+        Return observations (or exceedances if threshold provided)
+    par : dict
+        {"c": float (shape), "loc": float (location), "scale": float (scale)}
+    threshold : float, optional
+        If provided, returns are filtered to y = returns - threshold > 0
+        
+    Returns
+    -------
+    float
+        Log-likelihood value (higher is better)
+    """
+    returns = np.asarray(returns, dtype=float)
+    
+    # Filter exceedances if threshold provided
+    if threshold is not None:
+        y = returns[returns > threshold] - threshold
+    else:
+        y = returns - par['loc']  # Standardize to location = 0
+    
+    n = len(y)
+    if n == 0:
+        return -np.inf
+    
+    xi = par['c']  # shape parameter
+    sigma = par['scale']
+    
+    # GPD log-likelihood
+    # For xi != 0: LL = -n*log(sigma) - (1 + 1/xi) * sum(log(1 + xi*y/sigma))
+    # For xi == 0 (exponential): LL = -n*log(sigma) - sum(y/sigma)
+    
+    if abs(xi) < 1e-10:
+        # Exponential case (xi -> 0)
+        ll = -n * np.log(sigma) - np.sum(y) / sigma
+    else:
+        # General case
+        # Check support: 1 + xi*y/sigma > 0
+        z = 1 + xi * y / sigma
+        if np.any(z <= 0):
+            return -np.inf
+        ll = -n * np.log(sigma) - (1 + 1/xi) * np.sum(np.log(z))
+    
+    return float(ll)
+
+
+def aic(returns, par, threshold=None):
+    """Calculate Akaike Information Criterion.
+    
+    Parameters
+    ----------
+    returns : np.ndarray
+        Return observations
+    par : dict
+        Fitted parameters
+    threshold : float, optional
+        Threshold for peaks-over-threshold
+        
+    Returns
+    -------
+    float
+        AIC = 2k - 2*loglik (lower is better)
+    """
+    k = len(par)
+    ll = loglik(returns, par, threshold)
+    return float(2 * k - 2 * ll)
+
+
+def bic(returns, par, threshold=None):
+    """Calculate Bayesian Information Criterion.
+    
+    Parameters
+    ----------
+    returns : np.ndarray
+        Return observations
+    par : dict
+        Fitted parameters
+    threshold : float, optional
+        Threshold for peaks-over-threshold
+        
+    Returns
+    -------
+    float
+        BIC = k*log(n) - 2*loglik (lower is better)
+    """
+    # Count actual observations used (exceedances if threshold provided)
+    returns_arr = np.asarray(returns, dtype=float)
+    if threshold is not None:
+        n = np.sum(returns_arr > threshold)
+    else:
+        n = len(returns_arr)
+    
+    k = len(par)
+    ll = loglik(returns, par, threshold)
+    return float(k * np.log(n) - 2 * ll)
