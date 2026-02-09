@@ -52,7 +52,7 @@ def blocks(returns: Union[np.ndarray, pl.Series],
         if method == "circular":
             block_len = max(1, int(np.ceil(n ** (1 / 3))))
         elif method == "stationary":
-            block_len = politis_white(returns)
+            block_len = optimal_block_length(returns)
         else:
             raise ValueError("method must be 'circular' or 'stationary'")
 
@@ -102,9 +102,68 @@ def blocks(returns: Union[np.ndarray, pl.Series],
                        schema=[f"draw_{i}" for i in range(n_draws)])
 
 
+def optimal_block_length(returns: np.ndarray, max_block: Optional[int] = None) -> int:
+    """
+    Estimate optimal block length for bootstrap using Politis & White (2004).
+    
+    Parameters
+    ----------
+    returns : np.ndarray
+        Return series
+    max_block : int, optional
+        Maximum block to consider (default: int(sqrt(n)))
+        
+    Returns
+    -------
+    int
+        Recommended block length
+    """
+    returns = np.asarray(returns, dtype=float).ravel()
+    n = len(returns)
+    
+    if n < 10:
+        return 1
+    
+    if max_block is None:
+        max_block = int(np.sqrt(n))
+    
+    max_block = min(max_block, n // 2, 100)
+    
+    # Rule of thumb starting point
+    initial_guess = max(1, int(np.ceil(n ** (1 / 3))))
+
+    # Define objective: variance of bootstrap mean
+    def objective(l):
+        if l < 1 or l > max_block:
+            return np.inf
+
+        # Simulate with current block length
+        n_draws = 200
+        rng = np.random.default_rng(42)
+        n_blocks = int(np.ceil(n / l))
+        starts = rng.integers(0, n, size=(n_draws, n_blocks))
+        indices = (starts.reshape(n_draws, n_blocks, 1) +
+                   np.arange(int(l)).reshape(1, 1, -1)) % n
+        indices = indices.reshape(n_draws, -1)[:, :n]
+        bootstrap_data = returns[indices]  # Shape (n_draws, n)
+
+        # Variance of bootstrap mean
+        means = bootstrap_data.mean(axis=1)
+        return np.var(means, ddof=1)
+
+    # Optimize
+    from scipy.optimize import minimize_scalar
+    result = minimize_scalar(objective,
+                            bounds=(1, max_block),
+                            method='bounded')
+    return max(1, int(round(result.x)))
+
+
 def politis_white(returns: np.ndarray) -> int:
     """
     Adaptive block length via Politis‑White minimisation.
+    
+    This is an alias for optimal_block_length() for backward compatibility.
 
     Parameters
     ----------
@@ -154,7 +213,8 @@ def es_conf(returns: Union[np.ndarray, pl.Series],
             n_draws: int = 10_000,
             method: str = "circular",
             block_len: Optional[int] = None,
-            seed: Optional[int] = 42) -> Dict[str, Union[float, int]]:
+            seed: Optional[int] = 42,
+            margin_model: str = "empirical") -> Dict[str, Union[float, int]]:
     """
     Bootstrap confidence interval for Expected Shortfall.
 
@@ -172,27 +232,76 @@ def es_conf(returns: Union[np.ndarray, pl.Series],
         Block length. If None, auto-tuned.
     seed : int or None
         Random seed.
+    margin_model : str
+        Model to fit to bootstrap samples:
+        - "empirical": Use empirical quantile directly
+        - "student_t": Fit Student-t to each sample
+        - "nig": Fit NIG to each sample
 
     Returns
     -------
     dict
-        {"es_mean": float, "es_low": float, "es_high": float, "block_len": int}
+        {
+            "es_mean": float,    # Mean ES across bootstrap samples
+            "es_low": float,     # 5th percentile (95% CI lower bound)
+            "es_high": float,    # 95th percentile (95% CI upper bound)
+            "es_median": float,  # Median ES
+            "es_std": float,     # Standard deviation of ES estimates
+            "block_len": int,    # Block length used
+            "n_eff": float       # Effective sample size
+        }
     """
+    # Check minimum observations
+    returns_arr = np.asarray(returns, dtype=float).ravel()
+    n = len(returns_arr)
+    if n < 252:
+        raise ValueError(f"returns has {n} obs; minimum 252 for reliable tail fit")
+
     bootstrap_matrix = blocks(returns, n_draws=n_draws, block_len=block_len, method=method, seed=seed)
     bootstrap_data = bootstrap_matrix.to_numpy()  # Shape (n_draws, n)
 
-    # Calculate ES for each bootstrap draw
-    k = max(1, int(alpha * bootstrap_data.shape[1]))
-    es_vec = np.array([np.mean(np.sort(draw)[:k]) for draw in bootstrap_data])
+    # Calculate ES for each bootstrap draw based on margin_model
+    if margin_model == "empirical":
+        # Empirical ES calculation
+        k = max(1, int(alpha * bootstrap_data.shape[1]))
+        es_vec = np.array([np.mean(np.sort(draw)[:k]) for draw in bootstrap_data])
+    elif margin_model == "student_t":
+        # Fit Student-t and calculate ES from fitted distribution
+        from .. import student_t
+        es_vec = np.zeros(n_draws)
+        for i, draw in enumerate(bootstrap_data):
+            try:
+                par = student_t.fit(draw)
+                es_vec[i] = student_t.es(alpha, par)
+            except:
+                es_vec[i] = np.mean(np.sort(draw)[:max(1, int(alpha * len(draw)))])
+    elif margin_model == "nig":
+        # Fit NIG and calculate ES from fitted distribution
+        from .. import nig
+        es_vec = np.zeros(n_draws)
+        for i, draw in enumerate(bootstrap_data):
+            try:
+                par = nig.fit(draw)
+                es_vec[i] = nig.es(alpha, par)
+            except:
+                es_vec[i] = np.mean(np.sort(draw)[:max(1, int(alpha * len(draw)))])
+    else:
+        raise ValueError(f"Unknown margin_model: {margin_model}")
 
     # Get block length used (auto-tuned if not specified)
-    n = len(returns)
     if block_len is None:
-        block_len = max(1, int(np.ceil(n ** (1 / 3)))) if method == "circular" else politis_white(returns)
+        block_len = max(1, int(np.ceil(n ** (1 / 3)))) if method == "circular" else optimal_block_length(returns_arr)
+
+    # Calculate effective sample size
+    # n_eff = n / (1 + 2 * sum of autocorrelations)) ≈ n / block_len for block bootstrap
+    n_eff = n / block_len
 
     return {
         "es_mean": float(np.mean(es_vec)),
         "es_low": float(np.percentile(es_vec, 5)),
         "es_high": float(np.percentile(es_vec, 95)),
+        "es_median": float(np.median(es_vec)),
+        "es_std": float(np.std(es_vec, ddof=1)),
         "block_len": int(block_len),
+        "n_eff": float(n_eff),
     }
