@@ -1,9 +1,34 @@
+# Build artifacts
 dist/
 build/
 *.egg-info/
+.eggs/
+
+# Python and pytest
 __pycache__/
-*.pyc
+*.py[cod]
+*.so
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# Environments
+.venv/
+.env
+.env.*
+test_install/
 .pyre/
 .pyreto/
-.venv/
-test_install/
+
+# OS
+.DS_Store
+
+# Secrets and credentials
+pypitoken
+.pypirc
+.secrets/
+.env
+.env.*
+*token*

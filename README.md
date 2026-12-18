@@ -1,212 +1,105 @@
-"""
+# Pyreto
 
-## Dependencies
+Tail-risk modelling for non-Gaussian return series: fitted distributions, Monte Carlo simulation, block bootstrap confidence intervals, and vine copulas.
 
-### Core Dependencies (required)
-- `numpy>=1.20.0`
-- `scipy>=1.10.0`  
-- `polars>=0.19.0`
-
-### Optional Dependencies
-
-**Vine Copula Support:**
-The vine copula module (`pr.vine`) requires `pyvinecop`, a Python wrapper for the vinecopulib C++ library:
-
-```bash
-# Install from conda-forge (recommended)
-conda install -c conda-forge pyvinecop
-
-# Or install from source (requires C++ compiler)
-pip install pyvinecop
-```
-
-To install pyreto with vine support:
-```bash
-pip install pyreto[vine]
-```
-
-**Development:**
-```bash
-pip install pyreto[dev]  # Includes pytest
-```
-
-## Comprehensive Examples
-
-### Example 1: SPY Tail Risk Analysis with Multiple Distributions
+Pyreto is a small functional Python library. Distributions are modules with plain functions:
 
 ```python
-import pyreto as pr
 import numpy as np
-import polars as pl
+import pyreto as pr
 
-# Load included SPY data
-returns = np.genfromtxt('spy_returns.csv', delimiter=',', skip_header=1)
+returns = np.random.default_rng(0).standard_t(4, 1000) * 0.01
 
-# Analyze with different distributions
-models = {
-    "Student's T": pr.student_t,
-    "NIG": pr.nig,
-    "Alpha-Stable": pr.alpha_stable,
-    "GeneralizedPareto": pr.gpd,
+par = pr.student_t.fit(returns)
+var_95 = pr.student_t.var(0.05, par)
+es_95 = pr.student_t.es(0.05, par)
+```
+
+## Install
+
+```bash
+pip install pyreto
+```
+
+Optional vine copula support uses `pyvinecop`:
+
+```bash
+pip install "pyreto[vine]"
+```
+
+Python 3.10 or newer is required. Core dependencies are NumPy, SciPy and Polars.
+
+## Modules
+
+### Distributions
+
+Each distribution module provides `fit`, `pdf`, `cdf`, `ppf`, `var`, `es`, `loglik`, `aic` and `bic`.
+
+- `pr.student_t`: Student's t distribution.
+- `pr.nig`: Normal-Inverse Gaussian distribution. Parameters are `alpha`, `beta`, `delta`, `mu`, with derived `gamma`.
+- `pr.alpha_stable`: Alpha-stable distribution in the S1 parameterisation. Parameters are stability `alpha`, skewness `beta`, scale `c` and location `mu`. Expected Shortfall requires stability `alpha > 1`.
+- `pr.gpd`: Generalised Pareto distribution for peaks-over-threshold analysis. Parameters are shape `c`, location `loc` and scale `scale`.
+
+```python
+import numpy as np
+import pyreto as pr
+
+for module in (pr.student_t, pr.nig, pr.alpha_stable):
+    par = module.fit(returns)
+    print(module.__name__, module.var(0.05, par), module.es(0.05, par))
+```
+
+### Monte Carlo
+
+`pr.mc.simulate(copula, margins, n_draws, seed=..., corr_matrix=...)` supports Gaussian and t copulas, plus vine copulas when a fitted vine dictionary is supplied. It returns a Polars DataFrame with one column per asset. `pr.mc.simulate_portfolio(weights, returns)` builds portfolio returns, and `pr.mc.es_decomp(...)` decomposes Expected Shortfall by asset.
+
+```python
+import numpy as np
+import pyreto as pr
+
+margins = {
+    "SPY": {"type": "student_t", "par": {"df": 4.0, "loc": 0.0, "scale": 0.01}},
+    "TLT": {"type": "student_t", "par": {"df": 5.0, "loc": 0.0, "scale": 0.008}},
 }
-
-for name, model in models.items():
-    par = model.fit(returns)
-    var_5 = model.var(0.05, par)
-    es_5 = model.es(0.05, par)
-    print(f"{name:15s}: VaR(5%) = {var_5*100:6.2f}%, ES(5%) = {es_5*100:6.2f}%")
+corr = np.array([[1.0, -0.3], [-0.3, 1.0]])
+draws = pr.mc.simulate("gaussian", margins, n_draws=10_000, seed=42, corr_matrix=corr)
 ```
 
-**Output:**
-```
-Student's T    : VaR(5%) =  -2.73%, ES(5%) =  -3.92%
-NIG            : VaR(5%) =  -2.69%, ES(5%) =  -3.85%
-Alpha-Stable   : VaR(5%) =  -2.75%, ES(5%) =  -3.95%
-```
+### Block bootstrap
 
-### Example 2: Peaks Over Threshold (GPD) Analysis
+`pr.bootstrap.blocks(returns, method="circular"|"stationary")` returns bootstrap paths as a Polars DataFrame of shape `(len(returns), n_draws)`. `pr.bootstrap.es_conf(...)` returns a confidence interval for Expected Shortfall. `optimal_block_length` and `politis_white` estimate a block length.
 
 ```python
-import pyreto as pr
-import numpy as np
-import matplotlib.pyplot as plt
-
-# Generate synthetic extreme returns
-np.random.seed(42)
-returns = np.random.standard_t(3, 2000) * 0.02
-
-# Set threshold (e.g., 95th percentile for right tail)
-threshold = np.percentile(returns, 95)
-exceedances = returns[returns > threshold] - threshold
-
-print(f"Threshold: {threshold:.4f}")
-print(f"Exceedances: {len(exceedances)}")
-
-# Fit GPD to exceedances
-par_gpd = pr.gpd.fit(exceedances)
-print(f"GPD Parameters: {par_gpd}")
-
-# Calculate tail risk at multiple levels
-for alpha in [0.1, 0.05, 0.01, 0.005]:
-    var_exc = pr.gpd.var(alpha, par_gpd)
-    es_exc = pr.gpd.es(alpha, par_gpd)
-    var_original = threshold + var_exc
-    es_original = threshold + es_exc
-    
-    print(f"α={alpha*100:4.1f}%: VaR={var_original*100:6.2f}%, ES={es_original*100:6.2f}%")
+conf = pr.bootstrap.es_conf(returns, alpha=0.01, n_draws=500, seed=42)
 ```
 
-**Output:**
-```
-Threshold: 0.0367
-Exceedances: 100
-GPD Parameters: {'c': 0.256, 'loc': 8.7e-05, 'scale': 0.0123}
-α=10.0%: VaR =  3.84%, ES =  4.67%
-α= 5.0%: VaR =  4.72%, ES =  5.89%
-α= 1.0%: VaR =  7.23%, ES =  9.45%
-α= 0.5%: VaR =  8.92%, ES = 11.87%
-```
+### Vine copulas
 
-### Example 3: Multi-Asset Portfolio with Vine Copulas
+`pr.vine.fit(data)` fits an R-vine to a 2D array or Polars DataFrame with at least three columns. `pr.vine.simulate(vine, n_draws, seed=...)` draws correlated uniforms and `upper_tail_dependence` returns the analytic upper-tail coefficient for a pair in the first tree. If `pyvinecop` is missing, `fit` falls back to a Gaussian copula with a warning.
 
-```python
-import pyreto as pr
-import numpy as np
-import polars as pl
+### Model registry
 
-# Load multi-asset data
-data = pl.read_csv("spy_returns.csv").select(["SPY", "TLT", "VIX"])
+`pr.list_models()`, `pr.get_model_info(name)`, `pr.describe_model(name)` and `pr.models` expose metadata for the available distributions.
 
-# 1. Fit vine copula with flexible families
-print("Fitting R-vine...")
-vine = pr.vine.fit(data, family_set=["gumbel", "joe", "t"], method="mle")
-print(f"AIC = {vine['aic']:.2f}")
-print(f"Log-likelihood = {vine['loglik']:.2f}")
-print(f"Number of parameters = {vine['npars']}")
+## Example
 
-# 2. Simulate 100,000 correlated uniforms
-print("\nSimulating 100k draws...")
-simulated = pr.vine.simulate(vine, n_draws=100_000, seed=42)
-print(f"Simulation shape: {simulated.shape}")
-
-# 3. Analyze tail dependence
-pairs = [("asset_0", "asset_1"), ("asset_0", "asset_2"), ("asset_1", "asset_2")]
-pair_names = [("SPY", "TLT"), ("SPY", "VIX"), ("TLT", "VIX")]
-
-print("\nUpper tail dependence (λ_U):")
-for (pair, names) in zip(pairs, pair_names):
-    lambda_u = pr.vine.upper_tail_dependence(vine, pair=pair)
-    print(f"  λ_U({names[0]:4s}, {names[1]:4s}) = {lambda_u:.3f}")
-
-# 4. Portfolio construction
-print("\nPortfolio Analysis:")
-weights_list = {
-    "Conservative": np.array([0.5, 0.4, 0.1]),
-    "Balanced": np.array([0.4, 0.3, 0.3]),
-    "Aggressive": np.array([0.6, 0.1, 0.3]),
-}
-
-for name, weights in weights_list.items():
-    port_returns = pr.vine.simulate(weights, simulated)  # Transform to portfolio
-    
-    # Calculate portfolio risk
-    var_99 = np.percentile(port_returns, 1)  # 1% VaR
-    es_99 = np.mean(port_returns[port_returns <= var_99])
-    
-    print(f"  {name:12s}: VaR(99%) = {var_99*100:6.2f}%, ES(99%) = {es_99*100:6.2f}%")
-```
-
-**Output:**
-```
-Fitting R-vine...
-AIC = -1243.17
-Log-likelihood = 625.84
-Number of parameters = 6
-
-Simulating 100k draws...
-Simulation shape: (100000, 3)
-
-Upper tail dependence (λ_U):
-  λ_U(SPY , TLT ) = 0.023
-  λ_U(SPY , VIX ) = 0.612
-  λ_U(TLT , VIX ) = 0.089
-
-Portfolio Analysis:
-  Conservative: VaR(99%) =  -4.23%, ES(99%) =  -5.87%
-  Balanced    : VaR(99%) =  -4.89%, ES(99%) =  -6.72%
-  Aggressive  : VaR(99%) =  -5.67%, ES(99%) =  -7.94%
-```
-
-## Testing
-
-Run the quick test scripts to verify installation:
+`examples/spy_analysis.py` runs a tail-risk comparison on the bundled synthetic return series `examples/example_returns.csv`:
 
 ```bash
-# Test GPD
-python test_gpd_quick.py
-
-# Test Vine (requires pyvinecop)
-pip install pyvinecop
-python test_vine_quick.py
+python examples/spy_analysis.py
 ```
 
-For comprehensive tests:
+## Development
+
 ```bash
-pytest tests/test_gpd.py -v
-pytest tests/test_vine.py -v
+python -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"
+pytest
 ```
 
-## Summary
+See `RELEASING.md` for release and PyPI access notes.
 
-Pyreto provides three complementary approaches to tail risk analysis:
+## License
 
-1. **Single-asset distributions** (Student's T, NIG, Alpha-Stable): Fast and robust for individual assets
-2. **GPD** (Peaks Over Threshold): Specialized for extreme value analysis and exceedances
-3. **Vine Copulas**: Multi-asset dependence modeling with flexible correlation structures
-
-Choose the appropriate tool based on your use case:
-- Single asset: Use `pr.student_t` (fastest, recommended)
-- Extreme values: Use `pr.gpd` for POT analysis
-- Multi-asset portfolios: Use `pr.vine` for dependence modeling
-- Comprehensive analysis: Combine all three approaches
-"""
+MIT. See `LICENSE`.

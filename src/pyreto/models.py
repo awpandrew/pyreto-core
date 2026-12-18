@@ -31,7 +31,7 @@ _MODELS: Dict[str, ModelInfo] = {
             "loc": "Location parameter (mean)",
             "scale": "Scale parameter (spread)"
         },
-        functions=["fit", "pdf", "cdf", "ppf", "var", "es", "rvs"]
+        functions=["fit", "pdf", "cdf", "ppf", "var", "es", "loglik", "aic", "bic"]
     ),
     "alpha_stable": ModelInfo(
         name="Alpha-Stable",
@@ -43,7 +43,7 @@ _MODELS: Dict[str, ModelInfo] = {
             "c": "Scale parameter (>0)",
             "mu": "Location parameter"
         },
-        functions=["fit", "pdf", "cdf", "ppf", "var", "es", "rvs"]
+        functions=["fit", "pdf", "cdf", "ppf", "var", "es", "loglik", "aic", "bic"]
     ),
     "nig": ModelInfo(
         name="Normal-Inverse Gaussian",
@@ -56,7 +56,7 @@ _MODELS: Dict[str, ModelInfo] = {
             "mu": "Location parameter",
             "gamma": "sqrt(alpha^2 - beta^2), derived parameter"
         },
-        functions=["fit", "pdf", "cdf", "ppf", "var", "es", "rvs"]
+        functions=["fit", "pdf", "cdf", "ppf", "var", "es", "loglik", "aic", "bic"]
     ),
     "gpd": ModelInfo(
         name="Generalized Pareto",
@@ -67,7 +67,7 @@ _MODELS: Dict[str, ModelInfo] = {
             "loc": "Location/threshold parameter",
             "scale": "Scale parameter (>0)"
         },
-        functions=["fit", "pdf", "cdf", "ppf", "var", "es", "rvs"]
+        functions=["fit", "pdf", "cdf", "ppf", "var", "es", "loglik", "aic", "bic"]
     )
 }
 

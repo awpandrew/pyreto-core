@@ -138,18 +138,17 @@ def es(alpha, par):
     var_val = var(alpha, par)
 
     def integrand(x):
-        return x * pdf(x, par)[0]
+        return x * float(genpareto.pdf(x, **par))
 
-    # Use finite integration bounds for GPD
-    # For c > 0, distribution has finite upper bound at loc - scale/c
-    # For c <= 0, distribution is unbounded to the right
-    if par['c'] > 0:
-        upper_bound = par['loc'] - par['scale'] / par['c']
-        es_val, _ = quad(integrand, -np.inf, min(var_val, upper_bound - 1e-6))
-    else:
-        es_val, _ = quad(integrand, -np.inf, var_val)
-
-    return es_val / alpha
+    # GPD support is [loc, inf) for c >= 0 and [loc, loc - scale/c] for c < 0.
+    lower = float(par['loc'])
+    upper = float(var_val)
+    if par['c'] < 0:
+        upper = min(upper, lower - float(par['scale']) / float(par['c']))
+    if upper <= lower:
+        return float(var_val)
+    es_val, _ = quad(integrand, lower, upper, limit=100)
+    return float(es_val / alpha)
 
 
 def loglik(returns, par, threshold=None):
