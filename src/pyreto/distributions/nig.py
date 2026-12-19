@@ -11,6 +11,9 @@ from scipy.stats import norminvgauss
 from .util import validate_alpha, validate_returns
 
 
+_N_PARAMS = 4  # alpha, beta, delta, mu; gamma is derived
+
+
 def _params(par):
     alpha = float(par["alpha"])
     beta = float(par["beta"])
@@ -110,11 +113,19 @@ def loglik(returns, par):
 
 
 def aic(returns, par):
-    """Akaike Information Criterion (lower is better)."""
-    return float(2 * len(par) - 2 * loglik(returns, par))
+    """Akaike Information Criterion (lower is better).
+
+    Counts the four free parameters. ``gamma`` is derived from ``alpha`` and
+    ``beta`` and is not counted.
+    """
+    return float(2 * _N_PARAMS - 2 * loglik(returns, par))
 
 
 def bic(returns, par):
-    """Bayesian Information Criterion (lower is better)."""
+    """Bayesian Information Criterion (lower is better).
+
+    Counts the four free parameters. ``gamma`` is derived from ``alpha`` and
+    ``beta`` and is not counted.
+    """
     n = len(np.asarray(returns, dtype=float))
-    return float(len(par) * np.log(n) - 2 * loglik(returns, par))
+    return float(_N_PARAMS * np.log(n) - 2 * loglik(returns, par))

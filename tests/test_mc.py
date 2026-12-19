@@ -1,10 +1,5 @@
 """Tests for minimalist Monte Carlo engine."""
 
-import sys
-import os
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-
 import pytest
 import numpy as np
 import polars as pl
@@ -110,17 +105,33 @@ def test_negative_weights_raise():
         assert "non-negative" in str(e)
 
 
-@pytest.mark.skip(reason="Test logic error - passes 2 weights for 1 asset")
 def test_weights_must_sum_to_one():
     """Weights not summing to 1 are rejected."""
     margins = {"A": {"type": "student_t", "par": {"df": 5.0, "loc": 0, "scale": 0.02}}}
     returns = mc.simulate("gaussian", margins, n_draws=100, seed=1)
 
-    try:
-        mc.simulate_portfolio(np.array([0.5, 0.5]), returns)
-        assert False, "Should have raised ValueError"
-    except ValueError as e:
-        assert "sum to 1" in str(e)
+    with pytest.raises(ValueError, match="sum to 1"):
+        mc.simulate_portfolio(np.array([0.5]), returns)
+
+
+@pytest.mark.parametrize(
+    ("corr_matrix", "message"),
+    [
+        (np.array([[1.0, 0.2], [0.3, 1.0]]), "symmetric"),
+        (np.array([[1.2, 0.2], [0.2, 1.0]]), "ones on the diagonal"),
+        (np.array([[1.0, np.nan], [np.nan, 1.0]]), "finite"),
+        (np.array([[1.0, 1.5], [1.5, 1.0]]), "positive semi-definite"),
+    ],
+)
+def test_corr_matrix_validation(corr_matrix, message):
+    """Invalid correlation matrices are rejected clearly."""
+    margins = {
+        "A": {"type": "student_t", "par": {"df": 5.0, "loc": 0.0, "scale": 0.02}},
+        "B": {"type": "student_t", "par": {"df": 5.0, "loc": 0.0, "scale": 0.02}},
+    }
+
+    with pytest.raises(ValueError, match=message):
+        mc.simulate("gaussian", margins, n_draws=100, seed=1, corr_matrix=corr_matrix)
 
 
 def test_single_asset_portfolio():
@@ -150,35 +161,3 @@ def test_t_copula_dof5_empirical_tail():
 
     # t-copula should produce more extreme VaR
     assert var_t < var_gauss, "t-copula VaR should be more extreme than Gaussian"
-
-
-if __name__ == "__main__":
-    # Run all tests
-    test_gaussian_copula_three_assets()
-    print("✓ test_gaussian_copula_three_assets")
-
-    test_t_copula_heavier_tails()
-    print("✓ test_t_copula_heavier_tails")
-
-    test_reproducibility()
-    print("✓ test_reproducibility")
-
-    test_simulate_portfolio_shape()
-    print("✓ test_simulate_portfolio_shape")
-
-    test_nig_margins()
-    print("✓ test_nig_margins")
-
-    test_negative_weights_raise()
-    print("✓ test_negative_weights_raise")
-
-    test_weights_must_sum_to_one()
-    print("✓ test_weights_must_sum_to_one")
-
-    test_single_asset_portfolio()
-    print("✓ test_single_asset_portfolio")
-
-    test_t_copula_dof5_empirical_tail()
-    print("✓ test_t_copula_dof5_empirical_tail")
-
-    print("\nAll MC tests passed!")

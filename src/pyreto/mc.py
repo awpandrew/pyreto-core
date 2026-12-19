@@ -80,6 +80,12 @@ def simulate(
         corr_matrix = np.asarray(corr_matrix, dtype=float)
         if corr_matrix.shape != (n_assets, n_assets):
             raise ValueError(f"corr_matrix shape {corr_matrix.shape} doesn't match n_assets {n_assets}")
+        if not np.isfinite(corr_matrix).all():
+            raise ValueError("corr_matrix must be finite")
+        if not np.allclose(corr_matrix, corr_matrix.T, atol=1e-8):
+            raise ValueError("corr_matrix must be symmetric")
+        if not np.allclose(np.diag(corr_matrix), 1.0, atol=1e-8):
+            raise ValueError("corr_matrix must have ones on the diagonal")
         # Check if correlation matrix is positive semi-definite
         eigenvalues = np.linalg.eigvalsh(corr_matrix)
         if np.any(eigenvalues < -1e-8):

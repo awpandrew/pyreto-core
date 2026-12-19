@@ -56,6 +56,13 @@ def fit(returns):
     -------
     dict
         Fitted parameters ``{'alpha', 'beta', 'c', 'mu'}``.
+
+    Notes
+    -----
+    This is a fast quantile (McCulloch-style) estimator, not maximum
+    likelihood. It can be biased in small samples or with extreme skew, so
+    treat the result as a starting point for risk analysis rather than a
+    guaranteed MLE fit.
     """
     returns = validate_returns(returns)
     probs = np.array([0.05, 0.25, 0.50, 0.75, 0.95])

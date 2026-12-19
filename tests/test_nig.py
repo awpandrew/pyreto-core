@@ -2,11 +2,6 @@
 
 import pytest
 import numpy as np
-import sys
-import os
-
-# Add src to path for imports
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
 from pyreto import nig
 
@@ -54,3 +49,14 @@ class TestNIGParameterValidation:
         
         with pytest.raises(ValueError, match="Alpha must be between 0 and 1"):
             nig.es(-0.1, par)
+
+
+def test_aic_bic_count_free_parameters():
+    """NIG information criteria count four free parameters, not derived gamma."""
+    rng = np.random.default_rng(7)
+    returns = rng.normal(0.0, 0.01, 40)
+    par = {"alpha": 2.0, "beta": 0.1, "delta": 1.0, "mu": 0.0, "gamma": 1.995}
+    ll = nig.loglik(returns, par)
+
+    assert nig.aic(returns, par) == pytest.approx(2 * 4 - 2 * ll)
+    assert nig.bic(returns, par) == pytest.approx(4 * np.log(len(returns)) - 2 * ll)

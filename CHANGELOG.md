@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.1
+
+- Fixed NIG `aic` and `bic` to count the four free parameters instead of five; the derived `gamma` parameter is not counted.
+- Documented that `alpha_stable.fit` is a fast quantile estimator, not maximum likelihood, and can be biased in small or very skewed samples.
+- Added symmetry, finite-value and unit-diagonal validation for `corr_matrix` in `mc.simulate`.
+- Cleaned up test imports and runner boilerplate, restored the skipped weights-sum test, and added tests for NIG information criteria, correlation validation and version sync.
+
 ## 1.4.0
 
 - Replaced the broken FFT-based alpha-stable PDF and CDF with SciPy's `levy_stable` S1 implementation. Distribution functions are now numerically consistent.

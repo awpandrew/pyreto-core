@@ -37,7 +37,7 @@ Each distribution module provides `fit`, `pdf`, `cdf`, `ppf`, `var`, `es`, `logl
 
 - `pr.student_t`: Student's t distribution.
 - `pr.nig`: Normal-Inverse Gaussian distribution. Parameters are `alpha`, `beta`, `delta`, `mu`, with derived `gamma`.
-- `pr.alpha_stable`: Alpha-stable distribution in the S1 parameterisation. Parameters are stability `alpha`, skewness `beta`, scale `c` and location `mu`. Expected Shortfall requires stability `alpha > 1`.
+- `pr.alpha_stable`: Alpha-stable distribution in the S1 parameterisation. Parameters are stability `alpha`, skewness `beta`, scale `c` and location `mu`. Expected Shortfall requires stability `alpha > 1`. `fit` uses a fast quantile estimator (not maximum likelihood), which can be biased in small samples or with extreme skew.
 - `pr.gpd`: Generalised Pareto distribution for peaks-over-threshold analysis. Parameters are shape `c`, location `loc` and scale `scale`.
 
 ```python

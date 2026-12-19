@@ -1,17 +1,12 @@
 """Tests for block bootstrap module (circular & stationary)."""
 
-import sys
-import os
 import time
 from pathlib import Path
 
-DATA = Path(__file__).resolve().parents[1] / "examples" / "example_returns.csv"
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-
 import numpy as np
-import polars as pl
 import pyreto as pr
+
+DATA = Path(__file__).resolve().parents[1] / "examples" / "example_returns.csv"
 
 
 def test_circular_seed():
@@ -29,7 +24,6 @@ def test_circular_seed():
     
     # Check shape is correct
     assert boot1.shape == (len(returns), 100), f"Expected shape (1000, 100), got {boot1.shape}"
-    print("✓ test_circular_seed passed")
 
 
 def test_stationary_mean_block():
@@ -55,7 +49,6 @@ def test_stationary_mean_block():
 
     assert 0.95 * theoretical_mean <= empirical_mean <= 1.05 * theoretical_mean, \
         f"Empirical mean {empirical_mean:.2f} not within 5% of theoretical {theoretical_mean:.2f}"
-    print("✓ test_stationary_mean_block passed")
 
 
 def test_es_conf_contains_analytical():
@@ -80,7 +73,6 @@ def test_es_conf_contains_analytical():
 
     proportion = contains / n_runs
     assert proportion >= 0.90, f"Bootstrap CI contains analytical ES only {proportion:.1%} of runs (need ≥90%)"
-    print(f"✓ test_es_conf_contains_analytical passed ({proportion:.1%} success rate)")
 
 
 def test_speed():
@@ -94,7 +86,6 @@ def test_speed():
     # Per docstring: shape is (len(returns), n_draws) = (1000, 10000)
     assert boot.shape == (1000, 10_000), f"Shape mismatch: expected (1000, 10000), got {boot.shape}"
     assert elapsed < 1.5, f"Speed test failed: {elapsed*1000:.0f} ms (need <1500 ms)"
-    print(f"✓ test_speed passed: {elapsed*1000:.0f} ms")
 
 
 def test_auto_tuning_circular():
@@ -107,7 +98,6 @@ def test_auto_tuning_circular():
 
     expected_len = max(1, int(np.ceil(n ** (1 / 3))))
     assert conf["block_len"] == expected_len, f"Expected {expected_len}, got {conf['block_len']}"
-    print("✓ test_auto_tuning_circular passed")
 
 
 def test_auto_tuning_stationary():
@@ -118,7 +108,6 @@ def test_auto_tuning_stationary():
 
     # Politis-White should return a reasonable block length
     assert 1 <= conf["block_len"] <= len(returns) // 2, f"Block length {conf['block_len']} out of range"
-    print("✓ test_auto_tuning_stationary passed")
 
 
 def test_error_on_empty():
@@ -128,7 +117,6 @@ def test_error_on_empty():
         assert False, "Should have raised ValueError"
     except ValueError as e:
         assert "empty" in str(e).lower()
-        print("✓ test_error_on_empty passed")
 
 
 def test_politis_white_range():
@@ -137,7 +125,6 @@ def test_politis_white_range():
         returns = np.random.normal(0, 0.02, n)
         l = pr.bootstrap.politis_white(returns)
         assert 1 <= l <= n // 2, f"n={n}: block length {l} out of range"
-    print("✓ test_politis_white_range passed")
 
 
 def test_block_len_parameter():
@@ -149,38 +136,3 @@ def test_block_len_parameter():
                                block_len=specified_len, seed=42)
 
     assert conf["block_len"] == specified_len, f"Block length not respected"
-    print("✓ test_block_len_parameter passed")
-
-
-if __name__ == "__main__":
-    print("=" * 60)
-    print("Bootstrap Tests")
-    print("=" * 60)
-
-    # Speed test first (so we know if it's slow)
-    print("\nRunning speed test...")
-    test_speed()
-
-    # Run other tests
-    tests = [
-        test_circular_seed,
-        test_stationary_mean_block,
-        test_es_conf_contains_analytical,
-        test_auto_tuning_circular,
-        test_auto_tuning_stationary,
-        test_error_on_empty,
-        test_politis_white_range,
-        test_block_len_parameter,
-    ]
-
-    for test in tests:
-        try:
-            test()
-        except Exception as e:
-            print(f"✗ {test.__name__} failed: {e}")
-            import traceback
-            traceback.print_exc()
-
-    print("\n" + "=" * 60)
-    print("All bootstrap tests passed!")
-    print("=" * 60)

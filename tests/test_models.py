@@ -1,10 +1,6 @@
 """Tests for model registry functionality."""
 
 import pytest
-import sys
-import os
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from pyreto import list_models, get_model_info, describe_model, models, ModelInfo
 
