@@ -28,25 +28,47 @@ def test_gaussian_copula_three_assets():
     assert abs(mean_ret) < 1e-2, f"Mean portfolio return {mean_ret} exceeds tolerance"
 
 
-@pytest.mark.skip(reason="Statistical test too noisy with sample size - known limitation")
-def test_t_copula_heavier_tails():
-    """t-copula with dof=5 produces heavier tails than Gaussian."""
+def _joint_lower_tail_rate(draws, q=0.05):
+    thresholds = np.quantile(draws, q, axis=0)
+    return np.mean((draws[:, 0] <= thresholds[0]) & (draws[:, 1] <= thresholds[1]))
+
+
+def test_t_copula_heavier_joint_tails():
+    """t-copula produces more joint lower-tail exceedances than Gaussian."""
+    margins = {
+        "A": {"type": "student_t", "par": {"df": 4.0, "loc": 0.0, "scale": 0.01}},
+        "B": {"type": "student_t", "par": {"df": 4.0, "loc": 0.0, "scale": 0.01}},
+    }
+    corr = np.array([[1.0, 0.7], [0.7, 1.0]])
+    gauss = mc.simulate(
+        "gaussian", margins, n_draws=50_000, seed=123, corr_matrix=corr
+    ).to_numpy()
+    t_draws = mc.simulate(
+        "t", margins, n_draws=50_000, seed=123, corr_matrix=corr, nu=4.0
+    ).to_numpy()
+
+    gauss_joint = _joint_lower_tail_rate(gauss)
+    t_joint = _joint_lower_tail_rate(t_draws)
+    assert t_joint > gauss_joint + 0.002, (
+        f"t-copula joint tail rate {t_joint:.4f} should exceed "
+        f"Gaussian {gauss_joint:.4f}"
+    )
+
+
+def test_t_copula_single_asset_marginal_unchanged():
+    """A one-asset t-copula has the same marginal as a Gaussian one."""
     margins = {
         "SPY": {"type": "student_t", "par": {"df": 4.0, "loc": 0.0, "scale": 0.01}}
     }
+    gauss = mc.simulate("gaussian", margins, n_draws=20_000, seed=123)
+    t_draws = mc.simulate("t", margins, n_draws=20_000, seed=123, nu=5.0)
 
-    # Gaussian
-    gauss = mc.simulate("gaussian", margins, n_draws=50_000, seed=123)
-    gauss_kurt = gauss["SPY"].kurtosis()
-
-    # t-copula
-    t_draws = mc.simulate("t", margins, n_draws=50_000, seed=123)
-    t_kurt = t_draws["SPY"].kurtosis()
-
-    assert (
-        t_kurt > gauss_kurt
-    ), "t-copula should produce heavier tails than Gaussian"
-    assert t_kurt > 3.0, "t-copula tail kurtosis should exceed 3"
+    assert np.isclose(
+        gauss["SPY"].std(), t_draws["SPY"].std(), rtol=0.05
+    )
+    assert np.isclose(
+        gauss["SPY"].mean(), t_draws["SPY"].mean(), atol=5e-4
+    )
 
 
 def test_reproducibility():
@@ -77,12 +99,10 @@ def test_simulate_portfolio_shape():
     assert port.name == "portfolio_return"
 
 
-@pytest.mark.skip(reason="NIG fitting unstable with random data - known limitation")
 def test_nig_margins():
     """NIG margins work in simulation."""
-    # Fit NIG to some synthetic data
-    np.random.seed(7)
-    syn = np.random.normal(0, 0.02, 5000)
+    rng = np.random.default_rng(7)
+    syn = rng.standard_t(4, size=2000) * 0.01
     par = nig.fit(syn)
 
     margins = {"asset1": {"type": "nig", "par": par}}
@@ -146,18 +166,38 @@ def test_single_asset_portfolio():
     assert (port == returns["ONLY"]).all()
 
 
-@pytest.mark.skip(reason="Statistical test too noisy with sample size - known limitation")
-def test_t_copula_dof5_empirical_tail():
-    """Empirical check: t-copula gives more 5 % VaR exceedances."""
-    margins = {
-        "X": {"type": "student_t", "par": {"df": 4.0, "loc": 0.0, "scale": 0.01}}
-    }
+def test_es_decomp_euler_components():
+    """Weighted tail means sum to portfolio ES for a linear portfolio."""
+    rng = np.random.default_rng(0)
+    assets = rng.normal(0.0, 0.01, size=(200, 3))
+    weights = np.array([0.5, 0.3, 0.2])
+    portfolio = assets @ weights
 
-    gauss = mc.simulate("gaussian", margins, n_draws=100_000, seed=10)
-    t_draws = mc.simulate("t", margins, n_draws=100_000, seed=10)
+    res = mc.es_decomp(portfolio, assets, alpha=0.10, weights=weights)
 
-    var_gauss = np.percentile(gauss["X"], 5)
-    var_t = np.percentile(t_draws["X"], 5)
+    assert res["tail_assets"].sum() == 20
+    assert np.isclose(res["es_total"], np.mean(portfolio[res["tail_assets"]]))
+    assert np.allclose(
+        res["component_contrib"],
+        weights * assets[res["tail_assets"]].mean(axis=0),
+    )
+    assert np.isclose(res["component_contrib"].sum(), res["es_total"])
+    assert np.isclose(res["pct_contrib"].sum(), 1.0)
 
-    # t-copula should produce more extreme VaR
-    assert var_t < var_gauss, "t-copula VaR should be more extreme than Gaussian"
+
+def test_es_decomp_exact_tail_with_ties():
+    """Tied portfolio returns do not inflate the tail beyond ceil(alpha * n)."""
+    assets = np.array([[0.01], [-0.02], [-0.02], [0.03]])
+    portfolio = assets[:, 0]
+
+    res = mc.es_decomp(portfolio, assets, alpha=0.25)
+
+    assert res["tail_assets"].sum() == 1
+    assert res["es_total"] == pytest.approx(-0.02)
+    assert res["marginal_contrib"][0] == pytest.approx(-0.02)
+
+
+def test_es_decomp_validates_alpha():
+    assets = np.array([[0.01], [-0.02]])
+    with pytest.raises(ValueError, match="Alpha must be between 0 and 1"):
+        mc.es_decomp(assets[:, 0], assets, alpha=0.0)

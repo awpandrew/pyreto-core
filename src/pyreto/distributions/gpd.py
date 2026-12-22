@@ -7,29 +7,68 @@ from scipy.integrate import quad
 from .util import validate_returns, validate_alpha
 
 
-def fit(returns):
+def fit(returns, threshold=None):
     """Fit Generalised Pareto Distribution using MLE.
 
     Parameters
     ----------
     returns : array-like
-        Array of returns (extreme values / exceedances)
+        Array of returns. If ``threshold`` is given, these are raw returns and
+        exceedances above it are fitted (see :func:`fit_excesses`). Otherwise
+        all values are treated as the GPD sample and ``loc`` is estimated.
+    threshold : float, optional
+        Peaks-over-threshold cut-off. When provided, ``loc`` is fixed at 0 on
+        the excess scale and the fitted model is the distribution of
+        ``returns - threshold`` for returns above the threshold.
 
     Returns
     -------
     dict
         Fitted parameters: {'c': float, 'loc': float, 'scale': float}
         c: shape parameter
-        loc: location parameter (threshold)
+        loc: location parameter (0.0 for excess fits, estimated otherwise)
         scale: scale parameter
     """
     returns = validate_returns(returns)
-
-    # For GPD, we typically model exceedances over a threshold
-    # Here we let scipy handle the fitting
+    if threshold is not None:
+        return fit_excesses(returns, threshold)
     c, loc, scale = genpareto.fit(returns)
+    return {'c': float(c), 'loc': float(loc), 'scale': float(scale)}
 
-    return {'c': c, 'loc': loc, 'scale': scale}
+
+def fit_excesses(returns, threshold):
+    """Fit a peaks-over-threshold GPD to excesses above ``threshold``.
+
+    Extracts ``y = returns[returns > threshold] - threshold`` and fits a GPD
+    with location fixed at zero. ``loglik``, ``aic`` and ``bic`` accept the
+    same ``threshold`` argument and operate on the same exceedance set.
+    ``pdf``, ``cdf``, ``ppf``, ``var`` and ``es`` use the returned ``par`` on
+    the excess scale. For original-scale risk add ``threshold`` to the result.
+
+    Parameters
+    ----------
+    returns : array-like
+        Raw return observations.
+    threshold : float
+        Peaks-over-threshold cut-off.
+
+    Returns
+    -------
+    dict
+        Fitted parameters ``{'c', 'loc', 'scale'}`` with ``loc == 0.0``.
+    """
+    returns = validate_returns(returns)
+    threshold = float(threshold)
+    if not np.isfinite(threshold):
+        raise ValueError("threshold must be finite")
+    excesses = returns[returns > threshold] - threshold
+    if excesses.size == 0:
+        raise ValueError("No returns exceed threshold")
+    excesses = validate_returns(excesses)
+    c, loc, scale = genpareto.fit(excesses, floc=0)
+    if not np.isfinite(scale) or scale <= 0:
+        raise RuntimeError("GPD excess fit failed to converge")
+    return {'c': float(c), 'loc': float(loc), 'scale': float(scale)}
 
 
 def pdf(x, par):
@@ -203,9 +242,9 @@ def loglik(returns, par, threshold=None):
     return float(ll)
 
 
-def aic(returns, par, threshold=None):
+def aic(returns, par, threshold=None, n_params=None):
     """Calculate Akaike Information Criterion.
-    
+
     Parameters
     ----------
     returns : np.ndarray
@@ -213,21 +252,29 @@ def aic(returns, par, threshold=None):
     par : dict
         Fitted parameters
     threshold : float, optional
-        Threshold for peaks-over-threshold
-        
+        Threshold for peaks-over-threshold. When set, the location is fixed
+        and only ``c`` and ``scale`` count as free parameters.
+    n_params : int, optional
+        Explicit free-parameter count, overriding the default.
+
     Returns
     -------
     float
         AIC = 2k - 2*loglik (lower is better)
     """
-    k = len(par)
+    if n_params is not None:
+        k = int(n_params)
+    elif threshold is not None:
+        k = 2
+    else:
+        k = len(par)
     ll = loglik(returns, par, threshold)
     return float(2 * k - 2 * ll)
 
 
-def bic(returns, par, threshold=None):
+def bic(returns, par, threshold=None, n_params=None):
     """Calculate Bayesian Information Criterion.
-    
+
     Parameters
     ----------
     returns : np.ndarray
@@ -235,20 +282,27 @@ def bic(returns, par, threshold=None):
     par : dict
         Fitted parameters
     threshold : float, optional
-        Threshold for peaks-over-threshold
-        
+        Threshold for peaks-over-threshold. When set, only exceedances count
+        toward the sample size and only ``c`` and ``scale`` are free.
+    n_params : int, optional
+        Explicit free-parameter count, overriding the default.
+
     Returns
     -------
     float
         BIC = k*log(n) - 2*loglik (lower is better)
     """
-    # Count actual observations used (exceedances if threshold provided)
     returns_arr = np.asarray(returns, dtype=float)
     if threshold is not None:
-        n = np.sum(returns_arr > threshold)
+        n = int(np.sum(returns_arr > threshold))
     else:
         n = len(returns_arr)
-    
-    k = len(par)
+
+    if n_params is not None:
+        k = int(n_params)
+    elif threshold is not None:
+        k = 2
+    else:
+        k = len(par)
     ll = loglik(returns, par, threshold)
     return float(k * np.log(n) - 2 * ll)

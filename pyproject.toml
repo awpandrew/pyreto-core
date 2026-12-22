@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pyreto"
-version = "1.4.1"
+version = "1.4.2"
 description = "Tail-risk modelling for non-Gaussian returns: distributions, Monte Carlo, block bootstrap and vine copulas."
 authors = [{name = "Andrew Pomorski", email = "andrew@pomorski.dev"}]
 license = "MIT"

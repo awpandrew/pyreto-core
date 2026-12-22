@@ -216,7 +216,17 @@ def es_decomp(
 ) -> Dict[str, np.ndarray]:
     """
     Expected Shortfall decomposition into component contributions.
-    
+
+    Sign convention: returns are signed profit and loss, so negative values are
+    losses. The tail is the set of the worst ``ceil(alpha * n_draws)``
+    portfolio returns.
+
+    For a linear portfolio ``P = sum_i w_i * X_i`` the Euler allocation is
+    exact at the tail subset level::
+
+        component_contrib_i = w_i * E[X_i | tail]
+        ES = sum_i component_contrib_i
+
     Parameters
     ----------
     portfolio_returns : np.ndarray
@@ -226,75 +236,74 @@ def es_decomp(
     alpha : float
         Tail probability (default: 0.01 for 99% ES)
     weights : np.ndarray, optional
-        Portfolio weights for attribution calculation
-        
+        Portfolio weights used for component attribution
+
     Returns
     -------
     dict
         {
-            "es_total": float,           # Portfolio ES
-            "marginal_contrib": np.ndarray,  # Per-asset marginal contribution
-            "pct_contrib": np.ndarray,   # Percentage contribution (sums to 100%)
-            "tail_assets": np.ndarray    # Boolean mask of assets in tail
+            "es_total": float,               # Portfolio ES (mean of tail returns)
+            "marginal_contrib": np.ndarray,  # E[X_i | tail] per asset
+            "component_contrib": np.ndarray, # w_i * E[X_i | tail] when weights given,
+                                             # otherwise same as marginal_contrib
+            "pct_contrib": np.ndarray,       # Share of es_total (sums to 1)
+            "tail_assets": np.ndarray        # Boolean mask of tail draws
         }
-        
+
     Notes
     -----
-    Uses the Euler allocation principle: ES = sum(w_i * dES/dw_i)
-    
-    The marginal contribution is approximated by the average asset return
-    in the portfolio tail scenarios.
+    ``marginal_contrib`` keeps its earlier meaning, the average asset return in
+    the tail. It is not portfolio-weighted; use ``component_contrib`` for the
+    Euler contribution. Without ``weights``, ``pct_contrib`` normalises the
+    unweighted tail means by their sum.
     """
     portfolio_returns = np.asarray(portfolio_returns, dtype=float)
     asset_returns = np.asarray(asset_returns, dtype=float)
-    
+
+    if not (0 < alpha < 1):
+        raise ValueError("Alpha must be between 0 and 1")
     if portfolio_returns.ndim != 1:
         raise ValueError("portfolio_returns must be 1-dimensional")
     if asset_returns.ndim != 2:
         raise ValueError("asset_returns must be 2-dimensional")
     if len(portfolio_returns) != asset_returns.shape[0]:
         raise ValueError("portfolio_returns and asset_returns must have same number of draws")
-    
+
     n_draws = len(portfolio_returns)
     n_assets = asset_returns.shape[1]
-    
-    # Determine tail scenarios (worst alpha percentile)
-    k = max(1, int(alpha * n_draws))
-    tail_threshold = np.partition(portfolio_returns, k-1)[k-1]
-    tail_mask = portfolio_returns <= tail_threshold
-    
-    # Portfolio ES (Expected Shortfall)
+
+    # Exact tail subset: worst ceil(alpha * n_draws) draws, deterministic on ties.
+    k = min(n_draws, max(1, int(np.ceil(alpha * n_draws))))
+    tail_mask = np.zeros(n_draws, dtype=bool)
+    order = np.argsort(portfolio_returns, kind="mergesort")
+    tail_mask[order[:k]] = True
+
     es_total = float(np.mean(portfolio_returns[tail_mask]))
-    
-    # Marginal contribution: average asset return in tail scenarios
-    # Using Euler allocation principle approximation
-    marginal_contrib = np.zeros(n_assets)
-    for i in range(n_assets):
-        marginal_contrib[i] = np.mean(asset_returns[tail_mask, i])
-    
-    # If weights provided, compute percentage contributions
+    marginal_contrib = np.mean(asset_returns[tail_mask], axis=0)
+
     if weights is not None:
         weights = np.asarray(weights, dtype=float)
         if len(weights) != n_assets:
             raise ValueError("weights length must match number of assets")
-        # Component contribution = w_i * marginal_contrib_i
+        if not np.isfinite(weights).all():
+            raise ValueError("weights must be finite")
         component_contrib = weights * marginal_contrib
-        # Normalize to percentage
         if abs(es_total) > 1e-10:
             pct_contrib = component_contrib / es_total
         else:
-            pct_contrib = np.ones(n_assets) / n_assets  # Equal split if ES is zero
+            pct_contrib = np.ones(n_assets) / n_assets
     else:
-        # Without weights, use marginal contribution as percentage of sum
+        component_contrib = marginal_contrib.copy()
         total_marginal = np.sum(marginal_contrib)
         if abs(total_marginal) > 1e-10:
             pct_contrib = marginal_contrib / total_marginal
         else:
             pct_contrib = np.ones(n_assets) / n_assets
-    
+
     return {
         "es_total": es_total,
         "marginal_contrib": marginal_contrib,
+        "component_contrib": component_contrib,
         "pct_contrib": pct_contrib,
         "tail_assets": tail_mask,
     }

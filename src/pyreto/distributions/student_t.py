@@ -2,7 +2,6 @@
 
 import numpy as np
 from scipy.stats import t as student_t
-from scipy.integrate import quad
 from scipy.special import gammaln
 from .util import validate_returns, validate_alpha
 
@@ -183,6 +182,13 @@ def var(alpha, par):
 def es(alpha, par):
     """Expected Shortfall at significance level alpha.
 
+    Uses the closed-form lower-tail expectation for the Student-t distribution:
+
+        ES = loc - scale * f_t(q) * (df + q**2) / ((df - 1) * alpha)
+
+    where ``q`` is the standardised alpha quantile and ``f_t`` is the
+    standardised Student-t density. Requires ``df > 1`` so the mean exists.
+
     Parameters
     ----------
     alpha : float
@@ -196,20 +202,12 @@ def es(alpha, par):
         ES value
     """
     validate_alpha(alpha)
+    df = float(par['df'])
+    loc = float(par['loc'])
+    scale = float(par['scale'])
+    if df <= 1:
+        raise ValueError("Expected Shortfall requires df > 1")
 
-    # For Student's T, we can use numerical integration with better bounds
-    var_val = var(alpha, par)
-
-    # Use finite integration bounds to avoid quad issues
-    lower_bound = var_val - 10 * par['scale']
-    if np.isinf(lower_bound):
-        lower_bound = -10
-
-    def integrand(x):
-        pdf_val = pdf(x, par)
-        if np.isscalar(x):
-            return x * float(pdf_val)
-        return x * pdf_val
-
-    es_val, _ = quad(integrand, lower_bound, var_val, limit=100)
-    return es_val / alpha
+    q = float(student_t.ppf(alpha, df))
+    density = float(student_t.pdf(q, df))
+    return float(loc - scale * density * (df + q * q) / ((df - 1) * alpha))

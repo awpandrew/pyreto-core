@@ -96,16 +96,13 @@ class TestGPDCDF:
         diffs = np.diff(result)
         assert np.all(diffs >= -1e-10), "CDF should be monotonically increasing"
 
-    @pytest.mark.skip(reason="GPD CDF converges slower than test expects - scipy behavior")
     def test_cdf_boundaries(self):
         """Test CDF at extreme values."""
-        # Very negative should be near 0
         result_low = gpd.cdf(-5.0, self.par)
-        assert result_low[0] < 0.01, "CDF at very negative should be near 0"
+        assert result_low[0] < 0.01, "CDF below support should be near 0"
 
-        # Very positive should approach 1
-        result_high = gpd.cdf(5.0, self.par)
-        assert result_high[0] > 0.99, "CDF at very positive should approach 1"
+        result_high = gpd.cdf(50.0, self.par)
+        assert result_high[0] > 0.99, "CDF far above loc should approach 1"
 
 
 class TestGPDPDF:
@@ -132,16 +129,13 @@ class TestGPDPDF:
         assert np.all(result > 0)
         assert np.all(np.isfinite(result))
 
-    @pytest.mark.skip(reason="GPD PDF=0 below threshold is correct scipy behavior")
-    def test_pdf_positive(self):
-        """Test that PDF values are always positive."""
-        returns = generate_extreme_returns(seed=42, size=100)
-        par = gpd.fit(returns)
-
-        x = np.linspace(0, 2, 10)
+    def test_pdf_positive_inside_support(self):
+        """PDF is positive and finite inside the GPD support."""
+        par = {'c': 0.1, 'loc': 0.0, 'scale': 1.0}
+        x = np.linspace(0.01, 2, 10)
         result = gpd.pdf(x, par)
 
-        assert np.all(result > 0), "All PDF values should be positive"
+        assert np.all(result > 0), "All PDF values inside support should be positive"
         assert np.all(np.isfinite(result)), "All PDF values should be finite"
 
 
@@ -175,16 +169,15 @@ class TestGPDPPF:
         assert np.isclose(cdf_result[0], q, rtol=1e-5), \
             f"PPF->CDF roundtrip failed: expected {q}, got {cdf_result[0]}"
 
-    @pytest.mark.skip(reason="GPD PPF behavior depends on shape parameter - test too strict")
     def test_ppf_boundaries(self):
-        """Test PPF at boundary values."""
-        # Very low quantile should give very negative result
+        """PPF stays on the GPD support for heavy and bounded shapes."""
         result_low = gpd.ppf(0.001, self.par)
-        assert result_low[0] < 0
-
-        # Very high quantile should give positive result
         result_high = gpd.ppf(0.999, self.par)
-        assert result_high[0] > 0
+        assert result_low[0] >= self.par['loc']
+        assert result_high[0] > result_low[0]
+
+        bounded = {'c': -0.3, 'loc': 0.0, 'scale': 1.0}
+        assert gpd.ppf(0.999, bounded)[0] <= 1.0 / 0.3 + 1e-9
 
 
 class TestGPDRisk:
@@ -218,14 +211,19 @@ class TestGPDRisk:
         assert np.isfinite(es), f"ES should be finite, got {es}"
         assert not np.isnan(es), f"ES should not be NaN"
 
-    @pytest.mark.skip(reason="ES calculation edge case with near-zero values - needs review")
-    def test_var_es_consistency(self):
+    @pytest.mark.parametrize(
+        "par",
+        [
+            {'c': 0.1, 'loc': 0.0, 'scale': 1.0},
+            {'c': 0.0, 'loc': 0.0, 'scale': 1.0},
+            {'c': -0.3, 'loc': 0.0, 'scale': 1.0},
+        ],
+    )
+    def test_var_es_consistency(self, par):
         """Test that VaR and ES follow risk measure properties."""
         for alpha in [0.05, 0.01]:
-            var = gpd.var(alpha, self.par)
-            es = gpd.es(alpha, self.par)
-
-            # For loss distributions (negative returns), ES should be more extreme than VaR
+            var = gpd.var(alpha, par)
+            es = gpd.es(alpha, par)
             assert es <= var, f"ES ({es}) should be <= VaR ({var}) for alpha={alpha}"
 
     def test_var_alpha_validation(self):
@@ -297,3 +295,53 @@ class TestGPDSpecialCases:
         assert isinstance(es, float)
         assert np.isfinite(var)
         assert np.isfinite(es)
+
+
+class TestGPDPeaksOverThreshold:
+    """Peaks-over-threshold contract: fit_excesses, loglik and criteria."""
+
+    def test_fit_excesses_recovers_parameters(self):
+        from scipy.stats import genpareto
+
+        rng = np.random.default_rng(5)
+        threshold = 2.0
+        returns = threshold + genpareto.rvs(0.2, loc=0, scale=1.0, size=3000, random_state=rng)
+        par = gpd.fit_excesses(returns, threshold)
+
+        assert par['loc'] == 0.0
+        assert par['c'] == pytest.approx(0.2, abs=0.08)
+        assert par['scale'] == pytest.approx(1.0, abs=0.12)
+
+    def test_fit_threshold_matches_fit_excesses(self):
+        from scipy.stats import genpareto
+
+        rng = np.random.default_rng(6)
+        threshold = 1.5
+        returns = threshold + genpareto.rvs(0.2, loc=0, scale=1.0, size=2000, random_state=rng)
+        assert gpd.fit(returns, threshold=threshold) == gpd.fit_excesses(returns, threshold)
+
+    def test_fit_excesses_rejects_empty_exceedances(self):
+        with pytest.raises(ValueError, match="No returns exceed threshold"):
+            gpd.fit_excesses([0.0] * 30, 1.0)
+
+    def test_loglik_aic_bic_use_exceedances(self):
+        from scipy.stats import genpareto
+
+        rng = np.random.default_rng(5)
+        threshold = 2.0
+        returns = threshold + genpareto.rvs(0.2, loc=0, scale=1.0, size=3000, random_state=rng)
+        par = gpd.fit_excesses(returns, threshold)
+        excesses = returns[returns > threshold] - threshold
+        expected_ll = np.sum(
+            genpareto.logpdf(excesses, par['c'], loc=0, scale=par['scale'])
+        )
+
+        ll = gpd.loglik(returns, par, threshold=threshold)
+        assert ll == pytest.approx(expected_ll)
+        assert gpd.aic(returns, par, threshold=threshold) == pytest.approx(4 - 2 * ll)
+        assert gpd.bic(returns, par, threshold=threshold) == pytest.approx(
+            2 * np.log(len(excesses)) - 2 * ll
+        )
+        assert gpd.aic(returns, par, threshold=threshold, n_params=3) == pytest.approx(
+            6 - 2 * ll
+        )

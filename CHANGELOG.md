@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.2
+
+- Replaced Student-t Expected Shortfall quadrature with the closed-form lower-tail expectation. The old truncation was badly wrong for low degrees of freedom (for example df=3, alpha=0.01 was -6.23 instead of -7.00) and now raises a clear error for df <= 1, where the mean does not exist.
+- Fixed `mc.es_decomp` to select an exact tail subset of `ceil(alpha * n_draws)` draws (deterministic on ties) and to return `component_contrib` (`w_i * E[X_i | tail]`, summing to portfolio ES) alongside the legacy unweighted `marginal_contrib`. Documented the signed-return convention.
+- Added a peaks-over-threshold contract to GPD: `fit_excesses(returns, threshold)` and `fit(returns, threshold=...)` fit exceedances with location fixed at zero. `loglik`, `aic` and `bic` share the threshold contract, count only the two free parameters (`c`, `scale`) and use the exceedance count for BIC. Added an explicit `n_params` override.
+- Replaced skipped GPD and Monte Carlo tests with deterministic checks for CDF/PDF/PPF boundaries, VaR/ES consistency, t-copula joint tail dependence and NIG margins. Only the optional `pyvinecop` module test remains skipped.
+
 ## 1.4.1
 
 - Fixed NIG `aic` and `bic` to count the four free parameters instead of five; the derived `gamma` parameter is not counted.
