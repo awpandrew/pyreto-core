@@ -201,3 +201,37 @@ def test_es_decomp_validates_alpha():
     assets = np.array([[0.01], [-0.02]])
     with pytest.raises(ValueError, match="Alpha must be between 0 and 1"):
         mc.es_decomp(assets[:, 0], assets, alpha=0.0)
+
+
+def test_gpd_margin_simulates():
+    """GPD margins are supported and stay on their support."""
+    margins = {
+        "X": {"type": "gpd", "par": {"c": 0.1, "loc": 0.0, "scale": 1.0}}
+    }
+    draws = mc.simulate("gaussian", margins, n_draws=1_000, seed=5)
+    values = draws["X"].to_numpy()
+    assert values.shape == (1_000,)
+    assert np.isfinite(values).all()
+    assert values.min() >= 0.0
+
+
+@pytest.mark.parametrize(
+    ("margin", "message"),
+    [
+        ({"type": "cauchy", "par": {}}, "unknown margin type"),
+        ({"par": {}}, "unknown margin type"),
+        ({"type": "student_t"}, "missing 'par' dict"),
+        ({"type": "student_t", "par": {"df": 4.0, "loc": 0.0}}, "missing required parameter"),
+        ({"type": "student_t", "par": {"df": "bad", "loc": 0.0, "scale": 1.0}}, "must be numeric"),
+        ({"type": "student_t", "par": {"df": 4.0, "loc": 0.0, "scale": float("nan")}}, "must be finite"),
+        ({"type": "student_t", "par": {"df": 0.0, "loc": 0.0, "scale": 1.0}}, "df must be positive"),
+        ({"type": "student_t", "par": {"df": 4.0, "loc": 0.0, "scale": 0.0}}, "scale must be positive"),
+        ({"type": "nig", "par": {"alpha": 1.0, "beta": 1.0, "delta": 1.0, "mu": 0.0}}, "abs\(beta\) must be less than alpha"),
+        ({"type": "alpha_stable", "par": {"alpha": 0.0, "beta": 0.0, "c": 1.0, "mu": 0.0}}, "alpha must be in \(0, 2\]"),
+        ({"type": "gpd", "par": {"c": 0.1, "loc": 0.0, "scale": 0.0}}, "scale must be positive"),
+    ],
+)
+def test_invalid_margin_validation(margin, message):
+    """Invalid margin dictionaries fail clearly before simulation."""
+    with pytest.raises(ValueError, match=message):
+        mc.simulate("gaussian", {"A": margin}, n_draws=10, seed=1)

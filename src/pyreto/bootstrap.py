@@ -129,9 +129,6 @@ def optimal_block_length(returns: np.ndarray, max_block: Optional[int] = None) -
     
     max_block = min(max_block, n // 2, 100)
     
-    # Rule of thumb starting point
-    initial_guess = max(1, int(np.ceil(n ** (1 / 3))))
-
     # Define objective: variance of bootstrap mean
     def objective(l):
         if l < 1 or l > max_block:
@@ -160,52 +157,8 @@ def optimal_block_length(returns: np.ndarray, max_block: Optional[int] = None) -
 
 
 def politis_white(returns: np.ndarray) -> int:
-    """
-    Adaptive block length via Politis‑White minimisation.
-    
-    This is an alias for optimal_block_length() for backward compatibility.
-
-    Parameters
-    ----------
-    returns : np.ndarray
-        Return series.
-
-    Returns
-    -------
-    int
-        Optimal block length ≥ 1.
-    """
-    n = len(returns)
-    if n < 10:
-        return 1
-
-    # Rule of thumb starting point
-    initial_guess = max(1, int(np.ceil(n ** (1 / 3))))
-
-    # Define objective: variance of bootstrap mean
-    def objective(l):
-        if l < 1 or l > n // 2:
-            return np.inf
-
-        # Simulate with current block length
-        n_draws = 200
-        rng = np.random.default_rng(42)
-        n_blocks = int(np.ceil(n / l))
-        starts = rng.integers(0, n, size=(n_draws, n_blocks))
-        indices = (starts.reshape(n_draws, n_blocks, 1) +
-                   np.arange(int(l)).reshape(1, 1, -1)) % n
-        indices = indices.reshape(n_draws, -1)[:, :n]
-        bootstrap_data = returns[indices]  # Shape (n_draws, n)
-
-        # Variance of bootstrap mean
-        means = bootstrap_data.mean(axis=1)
-        return np.var(means, ddof=1)
-
-    # Optimize
-    result = minimize_scalar(objective,
-                            bounds=(1, min(n // 2, 100)),
-                            method='bounded')
-    return max(1, int(round(result.x)))
+    """Adaptive block length via optimal_block_length, kept as an alias."""
+    return optimal_block_length(returns)
 
 
 def es_conf(returns: Union[np.ndarray, pl.Series],
@@ -258,35 +211,45 @@ def es_conf(returns: Union[np.ndarray, pl.Series],
         raise ValueError(f"returns has {n} obs; minimum 252 for reliable tail fit")
 
     bootstrap_matrix = blocks(returns, n_draws=n_draws, block_len=block_len, method=method, seed=seed)
-    bootstrap_data = bootstrap_matrix.to_numpy()  # Shape (n_draws, n)
+    bootstrap_data = bootstrap_matrix.to_numpy().T  # Shape (n_draws, n); blocks returns (n, n_draws)
 
     # Calculate ES for each bootstrap draw based on margin_model
+    fit_failures = 0
     if margin_model == "empirical":
         # Empirical ES calculation
         k = max(1, int(alpha * bootstrap_data.shape[1]))
         es_vec = np.array([np.mean(np.sort(draw)[:k]) for draw in bootstrap_data])
     elif margin_model == "student_t":
-        # Fit Student-t and calculate ES from fitted distribution
-        from .. import student_t
+        from . import student_t
         es_vec = np.zeros(n_draws)
         for i, draw in enumerate(bootstrap_data):
             try:
                 par = student_t.fit(draw)
                 es_vec[i] = student_t.es(alpha, par)
-            except:
+            except Exception:
+                fit_failures += 1
                 es_vec[i] = np.mean(np.sort(draw)[:max(1, int(alpha * len(draw)))])
     elif margin_model == "nig":
-        # Fit NIG and calculate ES from fitted distribution
-        from .. import nig
+        from . import nig
         es_vec = np.zeros(n_draws)
         for i, draw in enumerate(bootstrap_data):
             try:
                 par = nig.fit(draw)
                 es_vec[i] = nig.es(alpha, par)
-            except:
+            except Exception:
+                fit_failures += 1
                 es_vec[i] = np.mean(np.sort(draw)[:max(1, int(alpha * len(draw)))])
     else:
         raise ValueError(f"Unknown margin_model: {margin_model}")
+
+    if fit_failures:
+        import warnings
+        warnings.warn(
+            f"{fit_failures} of {n_draws} bootstrap draws failed to fit "
+            f"{margin_model}; used empirical fallback for those draws",
+            RuntimeWarning,
+            stacklevel=2,
+        )
 
     # Get block length used (auto-tuned if not specified)
     if block_len is None:
@@ -304,4 +267,5 @@ def es_conf(returns: Union[np.ndarray, pl.Series],
         "es_std": float(np.std(es_vec, ddof=1)),
         "block_len": int(block_len),
         "n_eff": float(n_eff),
+        "n_fit_failures": int(fit_failures),
     }

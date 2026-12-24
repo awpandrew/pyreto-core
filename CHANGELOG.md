@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.4.3
+
+- Fixed `bootstrap.es_conf` draw orientation. `blocks()` returns shape `(n, n_draws)`, but `es_conf` treated rows as draws, so empirical ES and margin models operated on the wrong axis. It now transposes to `(n_draws, n)`.
+- Fixed `bootstrap.es_conf` margin models `student_t` and `nig`, which failed with `attempted relative import beyond top-level package`. Narrowed exception handling, added an `n_fit_failures` count and a warning when fallback empirical ES is used.
+- Made `bootstrap.politis_white` delegate to `optimal_block_length` instead of duplicating the objective function.
+- Added strict Monte Carlo margin validation: unknown type, missing `type` or `par`, missing required parameters, non-numeric and non-finite values, and invalid parameter ranges now raise clear `ValueError`s before sampling.
+- Added GPD (`gpd`) margins to `mc.simulate`.
+- Added a `py.typed` marker and package-data entry.
+
 ## 1.4.2
 
 - Replaced Student-t Expected Shortfall quadrature with the closed-form lower-tail expectation. The old truncation was badly wrong for low degrees of freedom (for example df=3, alpha=0.01 was -6.23 instead of -7.00) and now raises a clear error for df <= 1, where the mean does not exist.

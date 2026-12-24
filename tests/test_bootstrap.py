@@ -4,6 +4,7 @@ import time
 from pathlib import Path
 
 import numpy as np
+import pytest
 import pyreto as pr
 
 DATA = Path(__file__).resolve().parents[1] / "examples" / "example_returns.csv"
@@ -136,3 +137,37 @@ def test_block_len_parameter():
                                block_len=specified_len, seed=42)
 
     assert conf["block_len"] == specified_len, f"Block length not respected"
+
+
+def test_politis_white_delegates_to_optimal():
+    """politis_white remains an alias of optimal_block_length."""
+    returns = np.random.default_rng(3).normal(0, 0.02, 300)
+    assert pr.bootstrap.politis_white(returns) == pr.bootstrap.optimal_block_length(returns)
+
+
+@pytest.mark.parametrize("model", ["student_t", "nig"])
+def test_es_conf_fitted_margin_models(model):
+    """student_t and nig margin models fit and return finite ES stats."""
+    returns = np.random.default_rng(1).standard_t(4, size=300) * 0.01
+    conf = pr.bootstrap.es_conf(
+        returns, alpha=0.05, n_draws=5, margin_model=model, seed=1
+    )
+    for key in ("es_mean", "es_low", "es_high", "es_median", "es_std"):
+        assert np.isfinite(conf[key])
+    assert conf["n_fit_failures"] == 0
+
+
+def test_es_conf_falls_back_when_fit_fails(monkeypatch):
+    """Failed margin fits fall back to empirical ES and are counted."""
+    returns = np.random.default_rng(2).standard_t(4, size=300) * 0.01
+
+    def boom(_):
+        raise RuntimeError("fit failed")
+
+    monkeypatch.setattr(pr.student_t, "fit", boom)
+    with pytest.warns(RuntimeWarning, match="failed to fit student_t"):
+        conf = pr.bootstrap.es_conf(
+            returns, alpha=0.05, n_draws=3, margin_model="student_t", seed=1
+        )
+    assert conf["n_fit_failures"] == 3
+    assert np.isfinite(conf["es_mean"])

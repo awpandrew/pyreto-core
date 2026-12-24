@@ -5,14 +5,79 @@ import numpy as np
 import polars as pl
 from scipy import stats
 
-from . import student_t, nig, alpha_stable
+from . import student_t, nig, alpha_stable, gpd
 
 
 _MARGINAL_INVERTERS = {
     "student_t": student_t.ppf,
     "nig": nig.ppf,
     "alpha_stable": alpha_stable.ppf,
+    "gpd": gpd.ppf,
 }
+
+_MARGIN_PARAMS = {
+    "student_t": ("df", "loc", "scale"),
+    "nig": ("alpha", "beta", "delta", "mu"),
+    "alpha_stable": ("alpha", "beta", "c", "mu"),
+    "gpd": ("c", "loc", "scale"),
+}
+
+
+def _validate_margin(asset, margin):
+    """Validate a margin specification and return (type, params)."""
+    if not isinstance(margin, dict):
+        raise ValueError(f"margin for '{asset}' must be a dict")
+    mtype = margin.get("type")
+    if mtype not in _MARGINAL_INVERTERS:
+        raise ValueError(f"unknown margin type for '{asset}': {mtype!r}")
+    par = margin.get("par")
+    if not isinstance(par, dict):
+        raise ValueError(f"margin '{asset}' missing 'par' dict")
+
+    required = _MARGIN_PARAMS[mtype]
+    missing = [key for key in required if key not in par]
+    if missing:
+        raise ValueError(
+            f"margin '{asset}' missing required parameter(s): {', '.join(missing)}"
+        )
+
+    values = {}
+    for key in required:
+        raw = par[key]
+        if isinstance(raw, bool):
+            raise ValueError(f"margin '{asset}' parameter '{key}' must be numeric")
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            raise ValueError(f"margin '{asset}' parameter '{key}' must be numeric")
+        if not np.isfinite(value):
+            raise ValueError(f"margin '{asset}' parameter '{key}' must be finite")
+        values[key] = value
+
+    if mtype == "student_t":
+        if values["df"] <= 0:
+            raise ValueError(f"margin '{asset}' df must be positive")
+        if values["scale"] <= 0:
+            raise ValueError(f"margin '{asset}' scale must be positive")
+    elif mtype == "nig":
+        if values["alpha"] <= 0:
+            raise ValueError(f"margin '{asset}' alpha must be positive")
+        if values["delta"] <= 0:
+            raise ValueError(f"margin '{asset}' delta must be positive")
+        if abs(values["beta"]) >= values["alpha"]:
+            raise ValueError(f"margin '{asset}' abs(beta) must be less than alpha")
+    elif mtype == "alpha_stable":
+        if not (0 < values["alpha"] <= 2):
+            raise ValueError(f"margin '{asset}' alpha must be in (0, 2]")
+        if not (-1 <= values["beta"] <= 1):
+            raise ValueError(f"margin '{asset}' beta must be in [-1, 1]")
+        if values["c"] <= 0:
+            raise ValueError(f"margin '{asset}' c must be positive")
+    elif mtype == "gpd":
+        if values["scale"] <= 0:
+            raise ValueError(f"margin '{asset}' scale must be positive")
+
+    return mtype, par
 
 
 def simulate(
@@ -70,8 +135,10 @@ def simulate(
     if n_draws <= 0:
         raise ValueError("n_draws must be positive")
 
-    rng = np.random.default_rng(seed)
     n_assets = len(assets)
+    validated = {asset: _validate_margin(asset, margins[asset]) for asset in assets}
+
+    rng = np.random.default_rng(seed)
 
     # Validate and setup correlation matrix
     if corr_matrix is None:
@@ -143,14 +210,11 @@ def simulate(
     if uniforms.shape != (n_draws, n_assets):
         uniforms = uniforms.reshape(n_draws, n_assets)
 
-    # Apply marginal inverse CDFs
+    # Apply inverse CDFs.
     out = {}
     for i, asset in enumerate(assets):
-        margin = margins[asset]
-        inv = _MARGINAL_INVERTERS.get(margin["type"])
-        if inv is None:
-            raise ValueError(f"unknown margin type: {margin['type']}")
-        out[asset] = inv(uniforms[:, i], margin["par"])
+        mtype, par = validated[asset]
+        out[asset] = _MARGINAL_INVERTERS[mtype](uniforms[:, i], par)
 
     return pl.DataFrame(out)
 

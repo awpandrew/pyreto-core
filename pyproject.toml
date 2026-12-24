@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pyreto"
-version = "1.4.2"
+version = "1.4.3"
 description = "Tail-risk modelling for non-Gaussian returns: distributions, Monte Carlo, block bootstrap and vine copulas."
 authors = [{name = "Andrew Pomorski", email = "andrew@pomorski.dev"}]
 license = "MIT"
@@ -25,6 +25,9 @@ Mirror = "https://gitcode.com/andyski/pyreto-core"
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "build>=1.0", "twine>=5.0"]
 vine = ["pyvinecop>=0.6.0"]
+
+[tool.setuptools.package-data]
+pyreto = ["py.typed"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

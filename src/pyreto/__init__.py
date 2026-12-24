@@ -1,6 +1,6 @@
 """Pyreto: Tail risk management library with Monte Carlo simulation (classless functional API)."""
 
-__version__ = "1.4.2"
+__version__ = "1.4.3"
 
 # Make distributions available at pyreto.*
 from .distributions import student_t
